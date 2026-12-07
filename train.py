@@ -13,14 +13,14 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.linear_model import LinearRegression, Ridge
-from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from sklearn.metrics import mean_absolute_error, mean_absolute_percentage_error, mean_squared_error, r2_score
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 
 # ----------------------------- Конфигурация -----------------------------
-DATA_PATH = "features/train_features.csv"
+DATA_PATH = "features/raw_features.csv"
 TARGET_COL = "price"
 
 # Подготовленные признаки (порядок строго как в service/predict.py)
@@ -57,8 +57,24 @@ def load_data(path: str) -> pd.DataFrame:
     print(f"Загружено строк: {len(df)}")
     print(f"Колонки: {list(df.columns)}")
 
-    missing = set(FEATURE_COLS + [TARGET_COL]) - set(df.columns)
-    if missing:
+    raw_feature_cols = {"rooms", "area", "floor", "total_floors", TARGET_COL}
+    model_feature_cols = set(FEATURE_COLS + [TARGET_COL])
+
+    if model_feature_cols.issubset(df.columns):
+        pass
+    elif raw_feature_cols.issubset(df.columns):
+        for col in raw_feature_cols:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+        df["total_meters"] = df["area"]
+        df["floors_count"] = df["total_floors"]
+        df["rooms_1"] = (df["rooms"] == 1).astype(int)
+        df["rooms_2"] = (df["rooms"] == 2).astype(int)
+        df["rooms_3"] = (df["rooms"] == 3).astype(int)
+        df["first_floor"] = (df["floor"] == 1)
+        df["last_floor"] = (df["floor"] == df["total_floors"])
+    else:
+        missing = raw_feature_cols - set(df.columns)
         raise ValueError(f"В CSV отсутствуют колонки: {missing}")
 
     df = df[FEATURE_COLS + [TARGET_COL]].copy()
@@ -111,6 +127,7 @@ def evaluate(y_true, y_pred) -> dict:
     return {
         "rmse": float(np.sqrt(mean_squared_error(y_true, y_pred))),
         "mae": float(mean_absolute_error(y_true, y_pred)),
+        "mape": float(mean_absolute_percentage_error(y_true, y_pred)),
         "r2": float(r2_score(y_true, y_pred)),
     }
 
