@@ -4,3 +4,4 @@ data/
 features/
 mlruns/
 *.db
+local_work_report.md
