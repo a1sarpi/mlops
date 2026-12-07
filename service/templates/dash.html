@@ -45,6 +45,14 @@
       <div class="label">Средняя предсказанная цена</div>
       <div class="val">{{ "{:,.0f}".format(stats.avg_price).replace(",", " ") }} ₽</div>
     </div>
+    <div class="card">
+      <div class="label">Доля ошибок</div>
+      <div class="val" style="color:#82071e;">{{ "{:.1f}".format(stats.error_rate) }}%</div>
+    </div>
+    <div class="card">
+      <div class="label">p95 latency</div>
+      <div class="val">{{ "{:.1f}".format(stats.p95_latency_ms) }} ms</div>
+    </div>
   </div>
 
   <table>
@@ -57,6 +65,7 @@
         <th>Вход (сырой запрос)</th>
         <th>Фичи на входе модели</th>
         <th>Выход модели</th>
+        <th>Latency</th>
       </tr>
     </thead>
     <tbody>
@@ -89,10 +98,11 @@
             <span style="color:#82071e;">{{ r.error }}</span>
           {% endif %}
         </td>
+        <td>{{ "{:.1f}".format(r.latency_ms) if r.latency_ms is not none else "—" }} ms</td>
       </tr>
       {% else %}
       <tr>
-        <td colspan="7" style="text-align:center; padding:24px; color:#57606a;">
+        <td colspan="8" style="text-align:center; padding:24px; color:#57606a;">
           Логов пока нет. Отправьте хотя бы один запрос на <code>/api/numbers</code>.
         </td>
       </tr>
