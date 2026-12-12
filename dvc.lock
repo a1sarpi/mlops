@@ -1,0 +1,19 @@
+schema: '2.0'
+stages:
+  preprocess:
+    cmd: python preprocess.py
+    deps:
+    - path: data
+      hash: md5
+      md5: 1656b51d9d99af6170a3e23dffe4f051.dir
+      size: 590521
+      nfiles: 5
+    - path: preprocess.py
+      hash: md5
+      md5: 490a0cf1f449752c2a8e25e3193e5edc
+      size: 5267
+    outs:
+    - path: features/raw_features.csv
+      hash: md5
+      md5: 20638aa560fb0c8d667381838e39f54a
+      size: 4113
