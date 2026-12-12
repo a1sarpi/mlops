@@ -4,6 +4,8 @@ train_linear.py — обучение линейной регрессии на п
 """
 
 import os
+import re
+import subprocess
 import tempfile
 
 import mlflow
@@ -14,7 +16,7 @@ import pandas as pd
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.linear_model import LinearRegression, Ridge
 from sklearn.metrics import mean_absolute_error, mean_absolute_percentage_error, mean_squared_error, r2_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold, cross_validate, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -46,6 +48,27 @@ EXPERIMENT_NAME = "domclick_price_regression"
 REGISTERED_MODEL_NAME = "LinReg"
 CHAMPION_TAG = "champion"
 MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+
+
+def get_git_commit() -> str:
+    """Returns the current Git commit when training runs inside a checkout."""
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def get_dvc_hash(path: str = "data.dvc") -> str:
+    """Reads the tracked data hash without requiring a DVC remote."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            content = file.read()
+    except OSError:
+        return "unknown"
+    match = re.search(r"^\s*- md5:\s*(\S+)", content, re.MULTILINE)
+    return match.group(1) if match else "unknown"
 
 
 # ----------------------------- Загрузка данных -----------------------------
@@ -148,6 +171,8 @@ def train():
     )
 
     model = build_model(PARAMS)
+    baseline_prediction = np.full(len(y_test), y_train.median())
+    baseline_metrics = evaluate(y_test, baseline_prediction)
 
     with mlflow.start_run(run_name=f"{PARAMS['model']}_alpha={PARAMS['alpha']}") as run:
         mlflow.log_params({
@@ -160,6 +185,23 @@ def train():
             "n_train": len(X_train),
             "n_test": len(X_test),
             "features": ",".join(FEATURE_COLS),
+            "git_commit": get_git_commit(),
+            "data_dvc_hash": get_dvc_hash(),
+        })
+
+        cv = KFold(n_splits=5, shuffle=True, random_state=PARAMS["random_state"])
+        cv_results = cross_validate(
+            build_model(PARAMS),
+            X_train,
+            y_train,
+            cv=cv,
+            scoring={"mae": "neg_mean_absolute_error", "rmse": "neg_root_mean_squared_error"},
+        )
+        mlflow.log_metrics({
+            "cv_mae_mean": float(-cv_results["test_mae"].mean()),
+            "cv_mae_std": float(cv_results["test_mae"].std()),
+            "cv_rmse_mean": float(-cv_results["test_rmse"].mean()),
+            "cv_rmse_std": float(cv_results["test_rmse"].std()),
         })
 
         model.fit(X_train, y_train)
@@ -172,9 +214,17 @@ def train():
 
         mlflow.log_metrics({f"train_{k}": v for k, v in train_metrics.items()})
         mlflow.log_metrics({f"test_{k}": v for k, v in test_metrics.items()})
+        mlflow.log_metrics({f"baseline_test_{k}": v for k, v in baseline_metrics.items()})
+        mlflow.log_metric("test_mae_improvement_vs_baseline", baseline_metrics["mae"] - test_metrics["mae"])
+        beats_baseline = test_metrics["mae"] < baseline_metrics["mae"]
+        mlflow.log_param("model_beats_baseline", beats_baseline)
 
         print("\nМетрики на train:", train_metrics)
         print("Метрики на test: ", test_metrics)
+        print("Метрики baseline:", baseline_metrics)
+
+        if not beats_baseline:
+            raise RuntimeError("Обученная модель не превосходит baseline по MAE")
 
         fitted_pipe = model.regressor_ if PARAMS["log_target"] else model
         reg = fitted_pipe.named_steps["regressor"]
