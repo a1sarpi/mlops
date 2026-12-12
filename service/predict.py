@@ -17,8 +17,9 @@ import os
 import dotenv
 import joblib
 import pandas as pd
+from pathlib import Path
 
-dotenv.load_dotenv('.env.example')
+dotenv.load_dotenv('.env')
 logger = logging.getLogger(__name__)
 
 FEATURES = (
@@ -47,8 +48,10 @@ def lin_reg(X):
 # ---------------------------------------------------------------------------
 
 CHAMPION_TAG = os.getenv("CHAMPION_TAG", "champion")
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI")
-MLFLOW_MODEL_NAME = os.getenv("MLFLOW_MODEL_NAME")
+MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI") or (
+    Path(__file__).resolve().parents[1] / "mlruns"
+).as_uri()
+MLFLOW_MODEL_NAME = os.getenv("MLFLOW_MODEL_NAME") or "LinReg"
 CHAMPION_PATH = os.getenv("CHAMPION_PATH")
 
 
@@ -65,6 +68,8 @@ def _load_champion_from_mlflow():
         return None
 
     mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+    if MLFLOW_TRACKING_URI.startswith("file:"):
+        os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
     client = MlflowClient()
     model_uri = None
 
