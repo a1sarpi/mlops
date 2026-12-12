@@ -12,6 +12,7 @@ import tempfile
 
 import mlflow
 import mlflow.sklearn
+from mlflow.exceptions import MlflowException
 from mlflow.tracking import MlflowClient
 import numpy as np
 import pandas as pd
@@ -239,20 +240,30 @@ def train():
             registered_model_name=REGISTERED_MODEL_NAME,
         )
 
-        # Назначаем новой версии алиас и тег champion
+        # Продвигаем только если тестовая MAE лучше текущего champion.
         client = MlflowClient()
         version = model_info.registered_model_version
-        client.set_registered_model_alias(
-            name=REGISTERED_MODEL_NAME,
-            alias=CHAMPION_TAG,
-            version=version,
-        )
+        try:
+            previous = client.get_model_version_by_alias(REGISTERED_MODEL_NAME, CHAMPION_TAG)
+            previous_mae = client.get_run(previous.run_id).data.metrics.get("test_mae", float("inf"))
+        except MlflowException:
+            previous, previous_mae = None, float("inf")
+        promoted = test_metrics["mae"] < previous_mae
+        if promoted:
+            client.set_registered_model_alias(
+                name=REGISTERED_MODEL_NAME, alias=CHAMPION_TAG, version=version
+            )
+            if previous is not None:
+                client.set_model_version_tag(
+                    REGISTERED_MODEL_NAME, previous.version, "stage", "candidate"
+                )
         client.set_model_version_tag(
             name=REGISTERED_MODEL_NAME,
             version=version,
             key="stage",
-            value=CHAMPION_TAG,
+            value=CHAMPION_TAG if promoted else "candidate",
         )
+        mlflow.log_param("promoted_to_champion", promoted)
 
         with tempfile.TemporaryDirectory() as tmp:
             pred_path = os.path.join(tmp, "test_predictions.csv")
@@ -265,9 +276,8 @@ def train():
             mlflow.log_artifact(pred_path, artifact_path="predictions")
 
         print(f"\nMLflow run_id: {run.info.run_id}")
-        print(f"""Модель '{REGISTERED_MODEL_NAME}'
-        v{version}
-        зарегистрирована с тегом/алиасом '{CHAMPION_TAG}'.""")
+        print(f"Модель '{REGISTERED_MODEL_NAME}' v{version} зарегистрирована; "
+              f"champion: {'да' if promoted else 'нет'}")
 
 
 if __name__ == "__main__":

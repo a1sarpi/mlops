@@ -95,3 +95,13 @@ def test_api_predict_and_sqlite_logging(client):
     dash_resp = client.get("/dashboard")
     assert dash_resp.status_code == 200
     assert "ci_ridge_model" in dash_resp.get_data(as_text=True)
+
+
+def test_rejects_floor_above_building_height(client):
+    response = client.post(
+        "/api/numbers",
+        json={"area": 34, "rooms": 1, "total_floors": 11, "floor": 14},
+        headers={"Authorization": "Bearer test-ci-token"},
+    )
+    assert response.status_code == 400
+    assert response.get_json()["status"] == "error"

@@ -213,21 +213,26 @@ def process_numbers():
     try:
         total_meters = float(data["area"])
         floors_count = int(data["total_floors"])
-        rooms_1 = int(data["rooms"]) == 1
-        rooms_2 = int(data["rooms"]) == 2
-        rooms_3 = int(data["rooms"]) == 3
-        first_floor = int(data["floor"]) == 1
-        last_floor = int(data["floor"]) == floors_count
+        rooms = int(data["rooms"])
+        floor = int(data["floor"])
+        if not (total_meters > 0 and floors_count >= 1 and 0 <= rooms <= 3
+                and 1 <= floor <= floors_count):
+            raise ValueError("Некорректные параметры квартиры")
+        rooms_1 = rooms == 1
+        rooms_2 = rooms == 2
+        rooms_3 = rooms == 3
+        first_floor = floor == 1
+        last_floor = floor == floors_count
     except (ValueError, KeyError, TypeError) as exc:
-        log_prediction(
-            raw_input=data or {},
-            features=None,
-            output_price=None,
-            status="error",
-            error=str(exc),
-            latency_ms=request_latency_ms(),
-        )
-        return {"status": "error", "data": "Ошибка парсинга данных"}
+    log_prediction(
+        raw_input=data or {},
+        features=None,
+        output_price=None,
+        status="error",
+        error=str(exc),
+        latency_ms=request_latency_ms(),
+    )
+    return {"status": "error", "data": "Ошибка параметров квартиры"}, 400
 
     features = {
         "total_meters": total_meters,
