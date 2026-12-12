@@ -4,6 +4,8 @@ train_linear.py — обучение линейной регрессии на п
 """
 
 import os
+from pathlib import Path
+import hashlib
 import re
 import subprocess
 import tempfile
@@ -47,11 +49,12 @@ PARAMS = {
 EXPERIMENT_NAME = "domclick_price_regression"
 REGISTERED_MODEL_NAME = "LinReg"
 CHAMPION_TAG = "champion"
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+MLFLOW_TRACKING_URI = os.getenv(
+    "MLFLOW_TRACKING_URI", (Path(__file__).resolve().parent / "mlruns").as_uri()
+)
 
 
 def get_git_commit() -> str:
-    """Returns the current Git commit when training runs inside a checkout."""
     try:
         return subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
@@ -61,7 +64,6 @@ def get_git_commit() -> str:
 
 
 def get_dvc_hash(path: str = "data.dvc") -> str:
-    """Reads the tracked data hash without requiring a DVC remote."""
     try:
         with open(path, encoding="utf-8") as file:
             content = file.read()
@@ -80,25 +82,19 @@ def load_data(path: str) -> pd.DataFrame:
     print(f"Загружено строк: {len(df)}")
     print(f"Колонки: {list(df.columns)}")
 
-    raw_feature_cols = {"rooms", "area", "floor", "total_floors", TARGET_COL}
-    model_feature_cols = set(FEATURE_COLS + [TARGET_COL])
-
-    if model_feature_cols.issubset(df.columns):
-        pass
-    elif raw_feature_cols.issubset(df.columns):
-        for col in raw_feature_cols:
+    if not set(FEATURE_COLS + [TARGET_COL]).issubset(df.columns):
+        required = {"rooms", "area", "floor", "total_floors", TARGET_COL}
+        missing = required - set(df.columns)
+        if missing:
+            raise ValueError(f"В CSV отсутствуют колонки: {missing}")
+        for col in required:
             df[col] = pd.to_numeric(df[col], errors="coerce")
-
         df["total_meters"] = df["area"]
         df["floors_count"] = df["total_floors"]
-        df["rooms_1"] = (df["rooms"] == 1).astype(int)
-        df["rooms_2"] = (df["rooms"] == 2).astype(int)
-        df["rooms_3"] = (df["rooms"] == 3).astype(int)
-        df["first_floor"] = (df["floor"] == 1)
-        df["last_floor"] = (df["floor"] == df["total_floors"])
-    else:
-        missing = raw_feature_cols - set(df.columns)
-        raise ValueError(f"В CSV отсутствуют колонки: {missing}")
+        for rooms in (1, 2, 3):
+            df[f"rooms_{rooms}"] = (df["rooms"] == rooms).astype(int)
+        df["first_floor"] = df["floor"] == 1
+        df["last_floor"] = df["floor"] == df["total_floors"]
 
     df = df[FEATURE_COLS + [TARGET_COL]].copy()
     before = len(df)
@@ -157,6 +153,9 @@ def evaluate(y_true, y_pred) -> dict:
 
 # ----------------------------- Обучение -----------------------------
 def train():
+    if MLFLOW_TRACKING_URI.startswith("file:"):
+        os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
+    print(f"MLflow tracking URI: {MLFLOW_TRACKING_URI}")
     mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
     mlflow.set_experiment(EXPERIMENT_NAME)
 
@@ -185,16 +184,15 @@ def train():
             "n_train": len(X_train),
             "n_test": len(X_test),
             "features": ",".join(FEATURE_COLS),
+            "train_py_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "data_sha256": hashlib.sha256(Path(DATA_PATH).read_bytes()).hexdigest(),
             "git_commit": get_git_commit(),
             "data_dvc_hash": get_dvc_hash(),
         })
 
         cv = KFold(n_splits=5, shuffle=True, random_state=PARAMS["random_state"])
         cv_results = cross_validate(
-            build_model(PARAMS),
-            X_train,
-            y_train,
-            cv=cv,
+            build_model(PARAMS), X_train, y_train, cv=cv,
             scoring={"mae": "neg_mean_absolute_error", "rmse": "neg_root_mean_squared_error"},
         )
         mlflow.log_metrics({
