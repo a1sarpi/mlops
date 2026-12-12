@@ -1,4 +1,5 @@
 import argparse
+import csv
 from datetime import datetime
 import json
 import math
@@ -63,6 +64,8 @@ except ImportError:
 
 MODEL_NAME = config.get("MODEL_NAME", "baseline_const")
 DB_PATH = "service/predictions.db"
+REFERENCE_DATA_PATH = "features/raw_features.csv"
+DRIFT_THRESHOLD_PERCENT = 20.0
 
 app.config["model_name"] = MODEL_NAME
 app.config["predictor"] = None
@@ -184,7 +187,54 @@ def get_dashboard_data(limit: int = 100) -> tuple[list[dict], dict]:
         "avg_price": stats_row["avg_price"] or 0,
         "p95_latency_ms": p95_latency_ms,
     }
+    stats["data_drift"] = get_data_drift()
     return records, stats
+
+
+def get_data_drift() -> dict:
+    """Compares current request means with training-data means."""
+    reference = {"area": [], "rooms": []}
+    try:
+        with open(REFERENCE_DATA_PATH, newline="", encoding="utf-8-sig") as file:
+            for row in csv.DictReader(file):
+                for name in reference:
+                    try:
+                        reference[name].append(float(row[name]))
+                    except (KeyError, TypeError, ValueError):
+                        pass
+    except OSError:
+        return {"status": "unavailable", "threshold_percent": DRIFT_THRESHOLD_PERCENT, "metrics": {}}
+
+    with get_db_connection() as conn:
+        rows = conn.execute(
+            "SELECT raw_input FROM prediction_logs WHERE status = 'success'"
+        ).fetchall()
+
+    current = {"area": [], "rooms": []}
+    for row in rows:
+        try:
+            raw_input = json.loads(row["raw_input"])
+            current["area"].append(float(raw_input["area"]))
+            current["rooms"].append(float(raw_input["rooms"]))
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+
+    metrics = {}
+    for name in reference:
+        if not reference[name] or not current[name]:
+            continue
+        reference_mean = sum(reference[name]) / len(reference[name])
+        current_mean = sum(current[name]) / len(current[name])
+        drift_percent = abs(current_mean - reference_mean) / max(abs(reference_mean), 1e-9) * 100
+        metrics[name] = {
+            "reference_mean": reference_mean,
+            "current_mean": current_mean,
+            "drift_percent": drift_percent,
+            "drifted": drift_percent >= DRIFT_THRESHOLD_PERCENT,
+        }
+
+    status = "drift" if any(metric["drifted"] for metric in metrics.values()) else "ok"
+    return {"status": status, "threshold_percent": DRIFT_THRESHOLD_PERCENT, "metrics": metrics}
 
 
 init_db()

@@ -53,6 +53,15 @@
       <div class="label">p95 latency</div>
       <div class="val">{{ "{:.1f}".format(stats.p95_latency_ms) }} ms</div>
     </div>
+    <div class="card">
+      <div class="label">Data drift</div>
+      <div class="val" style="color:{{ '#82071e' if stats.data_drift.status == 'drift' else '#116329' }};">
+        {{ stats.data_drift.status }}
+      </div>
+      {% for name, metric in stats.data_drift.metrics.items() %}
+        <div style="font-size:12px;">{{ name }}: {{ "{:.1f}".format(metric.drift_percent) }}%</div>
+      {% endfor %}
+    </div>
   </div>
 
   <table>

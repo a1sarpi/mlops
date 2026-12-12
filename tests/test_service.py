@@ -95,3 +95,22 @@ def test_api_predict_and_sqlite_logging(client):
     dash_resp = client.get("/dashboard")
     assert dash_resp.status_code == 200
     assert "ci_ridge_model" in dash_resp.get_data(as_text=True)
+def test_data_drift_compares_reference_and_requests(client, tmp_path, monkeypatch):
+    reference = tmp_path / "raw_features.csv"
+    reference.write_text(
+        "rooms,area,floor,total_floors,price\n2,50,3,9,10000000\n2,50,5,9,11000000\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(flask_app, "REFERENCE_DATA_PATH", str(reference))
+
+    response = client.post(
+        "/api/numbers",
+        json={"area": 80, "total_floors": 9, "rooms": 3, "floor": 5},
+        headers={"Authorization": "Bearer test-ci-token"},
+    )
+    assert response.status_code == 200
+
+    drift = flask_app.get_dashboard_data()[1]["data_drift"]
+    assert drift["status"] == "drift"
+    assert drift["metrics"]["area"]["drifted"] is True
+    assert drift["metrics"]["rooms"]["drifted"] is True
