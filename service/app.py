@@ -1,8 +1,10 @@
 import argparse
 from datetime import datetime
 import json
+import math
 import os
 import sqlite3
+import time
 from logging.config import dictConfig
 
 from flask import Flask, render_template, request
@@ -87,10 +89,14 @@ def init_db():
                 raw_input TEXT NOT NULL,
                 features TEXT,
                 prediction INTEGER,
-                error TEXT
+                error TEXT,
+                latency_ms REAL
             )
             """
         )
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(prediction_logs)")}
+        if "latency_ms" not in columns:
+            conn.execute("ALTER TABLE prediction_logs ADD COLUMN latency_ms REAL")
         conn.commit()
 
 
@@ -100,13 +106,15 @@ def log_prediction(
     output_price: int | None,
     status: str,
     error: str | None = None,
+    latency_ms: float | None = None,
 ):
     """Записывает вход и выход модели в SQLite."""
     with get_db_connection() as conn:
         conn.execute(
             """
-            INSERT INTO prediction_logs (timestamp, model, status, raw_input, features, prediction, error)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO prediction_logs
+                (timestamp, model, status, raw_input, features, prediction, error, latency_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -116,6 +124,7 @@ def log_prediction(
                 json.dumps(features, ensure_ascii=False) if features else None,
                 output_price,
                 error,
+                latency_ms,
             ),
         )
         conn.commit()
@@ -129,14 +138,19 @@ def get_dashboard_data(limit: int = 100) -> tuple[list[dict], dict]:
             SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS ok_count,
+                SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_count,
                 AVG(CASE WHEN status = 'success' THEN prediction END) AS avg_price
             FROM prediction_logs
             """
         ).fetchone()
 
+        latency_rows = conn.execute(
+            "SELECT latency_ms FROM prediction_logs WHERE latency_ms IS NOT NULL"
+        ).fetchall()
+
         rows = conn.execute(
             """
-            SELECT id, timestamp, model, status, raw_input, features, prediction, error
+            SELECT id, timestamp, model, status, raw_input, features, prediction, error, latency_ms
             FROM prediction_logs
             ORDER BY id DESC
             LIMIT ?
@@ -155,12 +169,20 @@ def get_dashboard_data(limit: int = 100) -> tuple[list[dict], dict]:
             "features": json.loads(r["features"]) if r["features"] else None,
             "prediction": r["prediction"],
             "error": r["error"],
+            "latency_ms": r["latency_ms"],
         })
 
+    latencies = sorted(float(row["latency_ms"]) for row in latency_rows)
+    p95_latency_ms = latencies[max(0, math.ceil(len(latencies) * 0.95) - 1)] if latencies else 0
+    total = stats_row["total"] or 0
+    error_count = stats_row["error_count"] or 0
     stats = {
-        "total": stats_row["total"] or 0,
+        "total": total,
         "ok_count": stats_row["ok_count"] or 0,
+        "error_count": error_count,
+        "error_rate": error_count / total * 100 if total else 0,
         "avg_price": stats_row["avg_price"] or 0,
+        "p95_latency_ms": p95_latency_ms,
     }
     return records, stats
 
@@ -177,6 +199,11 @@ def index():
 @app.route("/api/numbers", methods=["POST"])
 @auth.login_required
 def process_numbers():
+    started_at = time.perf_counter()
+
+    def request_latency_ms() -> float:
+        return (time.perf_counter() - started_at) * 1000
+
     if app.config["predictor"] is None:
         app.config["predictor"] = prediction_models.get_predictor(app.config["model_name"])
 
@@ -197,8 +224,15 @@ def process_numbers():
         first_floor = floor == 1
         last_floor = floor == floors_count
     except (ValueError, KeyError, TypeError) as exc:
-        log_prediction(raw_input=data or {}, features=None, output_price=None, status="error", error=str(exc))
-        return {"status": "error", "data": "Ошибка параметров квартиры"}, 400
+    log_prediction(
+        raw_input=data or {},
+        features=None,
+        output_price=None,
+        status="error",
+        error=str(exc),
+        latency_ms=request_latency_ms(),
+    )
+    return {"status": "error", "data": "Ошибка параметров квартиры"}, 400
 
     features = {
         "total_meters": total_meters,
@@ -216,11 +250,24 @@ def process_numbers():
         price = int(price)
     except NotImplementedError as exc:
         app.logger.error(f"Model error: {exc}")
-        log_prediction(raw_input=data, features=features, output_price=None, status="error", error=str(exc))
+        log_prediction(
+            raw_input=data,
+            features=features,
+            output_price=None,
+            status="error",
+            error=str(exc),
+            latency_ms=request_latency_ms(),
+        )
         return {"status": "error", "data": str(exc)}, 501
 
     app.logger.info(f"Prediction: {price} | Features: {features}")
-    log_prediction(raw_input=data, features=features, output_price=price, status="success")
+    log_prediction(
+        raw_input=data,
+        features=features,
+        output_price=price,
+        status="success",
+        latency_ms=request_latency_ms(),
+    )
 
     return {"status": "success", "data": price}
 

@@ -85,8 +85,12 @@ def test_api_predict_and_sqlite_logging(client):
     records, stats = flask_app.get_dashboard_data(limit=10)
     assert stats["total"] == 1
     assert stats["ok_count"] == 1
+    assert stats["error_count"] == 0
+    assert stats["error_rate"] == 0
+    assert stats["p95_latency_ms"] >= 0
     first_record = next(iter(records))
     assert first_record["raw_input"]["area"] == 56.0
+    assert first_record["latency_ms"] >= 0
 
     dash_resp = client.get("/dashboard")
     assert dash_resp.status_code == 200
