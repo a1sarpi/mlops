@@ -274,15 +274,15 @@ def process_numbers():
         first_floor = floor == 1
         last_floor = floor == floors_count
     except (ValueError, KeyError, TypeError) as exc:
-    log_prediction(
-        raw_input=data or {},
-        features=None,
-        output_price=None,
-        status="error",
-        error=str(exc),
-        latency_ms=request_latency_ms(),
-    )
-    return {"status": "error", "data": "Ошибка параметров квартиры"}, 400
+        log_prediction(
+            raw_input=data or {},
+            features=None,
+            output_price=None,
+            status="error",
+            error=str(exc),
+            latency_ms=request_latency_ms(),
+        )
+        return {"status": "error", "data": "Ошибка параметров квартиры"}, 400
 
     features = {
         "total_meters": total_meters,
