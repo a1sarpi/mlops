@@ -125,3 +125,21 @@ def test_rejects_floor_above_building_height(client):
     )
     assert response.status_code == 400
     assert response.get_json()["status"] == "error"
+
+
+def test_chat_authentication_and_response(client, monkeypatch):
+    class FakeChat:
+        class ChatError(Exception):
+            pass
+
+        @staticmethod
+        def ask(question):
+            return {"answer": question, "documents": []}
+
+    monkeypatch.setattr(flask_app, "llm_chat", FakeChat)
+    assert client.post("/api/chat", json={"question": "Квартира"}).status_code == 401
+    headers = {"Authorization": "Bearer test-ci-token"}
+    assert client.post("/api/chat", json={}, headers=headers).status_code == 400
+    response = client.post("/api/chat", json={"question": "Квартира"}, headers=headers)
+    assert response.status_code == 200
+    assert response.get_json()["data"]["answer"] == "Квартира"
