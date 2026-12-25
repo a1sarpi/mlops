@@ -107,9 +107,8 @@ def test_data_drift_compares_reference_and_requests(client, tmp_path, monkeypatc
         "/api/numbers",
         json={"area": 80, "total_floors": 9, "rooms": 3, "floor": 5},
         headers={"Authorization": "Bearer test-ci-token"},
-    )[sarpi@archlinux mlops]$ gh run list --repo a1sarpi/mlops --limit 10
-bash: gh: command not found
-[sarpi@archlinux mlops]$ 
+    )
+
     assert response.status_code == 200
 
     drift = flask_app.get_dashboard_data()[1]["data_drift"]
