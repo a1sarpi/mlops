@@ -62,6 +62,20 @@ try:
 except ImportError:
     import predict as prediction_models
 
+try:
+    try:
+        from . import llm_chat
+    except ImportError:
+        import llm_chat
+    LLM_IMPORT_ERROR = None
+except ImportError as exc:
+    llm_chat = None
+    LLM_IMPORT_ERROR = str(exc)
+
+for _key in ("OLLAMA_URL", "OLLAMA_EMBED_MODEL", "OLLAMA_LLM_MODEL", "LISTINGS_DB_PATH", "RAG_TOP_K"):
+    if config.get(_key):
+        os.environ.setdefault(_key, config[_key])
+
 MODEL_NAME = config.get("MODEL_NAME", "baseline_const")
 DB_PATH = "service/predictions.db"
 REFERENCE_DATA_PATH = "features/raw_features.csv"
@@ -320,6 +334,28 @@ def process_numbers():
     )
 
     return {"status": "success", "data": price}
+
+
+@app.route("/api/chat", methods=["POST"])
+@auth.login_required
+def chat():
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return {"status": "error", "data": "Некорректный запрос"}, 400
+    question = str(data.get("question") or data.get("message") or "").strip()
+    if not question:
+        return {"status": "error", "data": "Пустой вопрос"}, 400
+    if llm_chat is None:
+        return {"status": "error", "data": f"RAG-модуль недоступен: {LLM_IMPORT_ERROR}"}, 503
+    try:
+        result = llm_chat.ask(question)
+    except llm_chat.ChatError as exc:
+        app.logger.warning("Chat error: %s", exc)
+        return {"status": "error", "data": str(exc)}, 503
+    except Exception:
+        app.logger.exception("Chat failed")
+        return {"status": "error", "data": "Ошибка чата"}, 500
+    return {"status": "success", "data": result}
 
 
 @app.route("/dashboard")

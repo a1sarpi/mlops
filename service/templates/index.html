@@ -38,6 +38,73 @@
         button:hover {
             background-color: #0056b3;
         }
+
+        .chat-container {
+            max-width: 700px;
+            margin: 30px auto 0;
+        }
+
+        .chat-container textarea {
+            width: 100%;
+            min-height: 70px;
+            padding: 10px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            font-family: inherit;
+            resize: vertical;
+        }
+
+        .chat-hint {
+            color: #666;
+            font-size: 13px;
+            margin-top: 6px;
+        }
+
+        .chat-answer {
+            white-space: pre-wrap;
+            background: #f5f7fa;
+            border-left: 4px solid #007bff;
+            border-radius: 4px;
+            padding: 12px;
+            margin-top: 15px;
+            display: none;
+        }
+
+        .chat-answer.visible {
+            display: block;
+        }
+
+        .listing-card {
+            border: 1px solid #e0e0e0;
+            border-radius: 6px;
+            padding: 12px;
+            margin-top: 10px;
+            background: #fff;
+        }
+
+        .listing-card h4 {
+            margin: 0 0 6px;
+            font-size: 15px;
+        }
+
+        .listing-card .listing-meta {
+            color: #333;
+            font-size: 14px;
+            margin-bottom: 6px;
+        }
+
+        .listing-card .listing-desc {
+            color: #555;
+            font-size: 13px;
+            max-height: 80px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .listing-card a {
+            font-size: 13px;
+            color: #007bff;
+        }
     </style>
 </head>
 <body>
@@ -53,6 +120,20 @@
         </form>
         <div id="response"></div>
         <div><a href="dashboard"> Dashboard </a></div>
+    </div>
+
+    <div class="chat-container">
+        <h2>Подбор квартиры по описанию (ИИ)</h2>
+        <p class="chat-hint">
+            Опишите, какую квартиру ищете, например: «трёхкомнатная с ремонтом рядом с метро
+            до 25 млн». Поиск идёт по описаниям объявлений с помощью Ollama и Haystack RAG.
+            Токен берётся из поля выше.
+        </p>
+        <textarea id="chatQuestion" placeholder="Опишите желаемую квартиру..."></textarea>
+        <button type="button" id="chatButton" onclick="askAssistant()">Спросить ИИ</button>
+        <div id="chatStatus" class="chat-hint"></div>
+        <div id="chatAnswer" class="chat-answer"></div>
+        <div id="chatDocuments"></div>
     </div>
 
     <script>
@@ -99,6 +180,102 @@
                 document.getElementById('response').innerText = 'Произошла ошибка при отправке данных';
             });
         }
+
+        const priceFormatter = new Intl.NumberFormat('ru-RU');
+
+        function escapeHtml(text) {
+            return String(text ?? '')
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;');
+        }
+
+        function renderListings(documents) {
+            const container = document.getElementById('chatDocuments');
+            container.innerHTML = '';
+            (documents || []).forEach(doc => {
+                const card = document.createElement('div');
+                card.className = 'listing-card';
+
+                const meta = [
+                    doc.rooms !== null && doc.rooms !== undefined ? `${doc.rooms} комн.` : null,
+                    doc.area ? `${doc.area} м²` : null,
+                    doc.floor ? `этаж ${doc.floor}/${doc.total_floors || '?'}` : null,
+                    doc.metro ? `м. ${doc.metro}` : null,
+                ].filter(Boolean).join(' · ');
+
+                const price = doc.price ? `${priceFormatter.format(doc.price)} ₽` : 'цена не указана';
+                const description = (doc.description || '').slice(0, 240);
+                const link = doc.url
+                    ? `<a href="${escapeHtml(doc.url)}" target="_blank" rel="noopener">Открыть объявление</a>`
+                    : '';
+
+                card.innerHTML = `
+                    <h4>${escapeHtml(doc.address || 'Адрес не указан')}</h4>
+                    <div class="listing-meta">${escapeHtml(meta)}<br>${escapeHtml(price)}</div>
+                    <div class="listing-desc">${escapeHtml(description)}${description.length === 240 ? '…' : ''}</div>
+                    <div>${link}</div>
+                `;
+                container.appendChild(card);
+            });
+        }
+
+        async function askAssistant() {
+            const question = document.getElementById('chatQuestion').value.trim();
+            const token = document.getElementById('token').value.trim();
+            const status = document.getElementById('chatStatus');
+            const answerBox = document.getElementById('chatAnswer');
+            const button = document.getElementById('chatButton');
+
+            if (!question) {
+                status.innerText = 'Введите описание квартиры.';
+                return;
+            }
+            if (!token) {
+                status.innerText = 'Укажите секретный токен в поле выше.';
+                return;
+            }
+
+            button.disabled = true;
+            status.innerText = 'Ищу подходящие квартиры, это может занять до минуты...';
+            answerBox.classList.remove('visible');
+            answerBox.innerText = '';
+            document.getElementById('chatDocuments').innerHTML = '';
+
+            try {
+                const response = await fetch('/api/chat', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({ question })
+                });
+                const payload = await response.json();
+
+                if (!response.ok || payload.status !== 'success') {
+                    status.innerText = 'Ошибка: ' + (payload.data || response.statusText);
+                    return;
+                }
+
+                status.innerText = '';
+                answerBox.innerText = payload.data.answer || 'Ответ не получен.';
+                answerBox.classList.add('visible');
+                renderListings(payload.data.documents);
+            } catch (error) {
+                console.error('Ошибка чата:', error);
+                status.innerText = 'Не удалось связаться с сервером чата.';
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        document.getElementById('chatQuestion').addEventListener('keydown', event => {
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                askAssistant();
+            }
+        });
     </script>
 </body>
 </head>
