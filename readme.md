@@ -47,6 +47,12 @@ API endpoint доступен  по ссылке `http://127.0.0.1:5000/api/numb
 и зарегистрируйте её в словаре `MODELS` — после этого её можно выбрать через `-m` / `MODEL_NAME`.
 
 ## Сбор данных
+
+Подготовленный датасет можно воспроизвести через DVC pipeline:
+```bash
+dvc repro
+```
+Команда запускает `preprocess.py` и создаёт `features/raw_features.csv` из файлов в `data/`.
 Для сбора данных используем [Instant data scraper](https://chromewebstore.google.com/detail/instant-data-scraper/ofaokhiedipichpaobibbnahnkdoiiah?pli=1)
 
 

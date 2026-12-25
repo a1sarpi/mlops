@@ -107,10 +107,22 @@ def test_data_drift_compares_reference_and_requests(client, tmp_path, monkeypatc
         "/api/numbers",
         json={"area": 80, "total_floors": 9, "rooms": 3, "floor": 5},
         headers={"Authorization": "Bearer test-ci-token"},
-    )
+    )[sarpi@archlinux mlops]$ gh run list --repo a1sarpi/mlops --limit 10
+bash: gh: command not found
+[sarpi@archlinux mlops]$ 
     assert response.status_code == 200
 
     drift = flask_app.get_dashboard_data()[1]["data_drift"]
     assert drift["status"] == "drift"
     assert drift["metrics"]["area"]["drifted"] is True
     assert drift["metrics"]["rooms"]["drifted"] is True
+
+
+def test_rejects_floor_above_building_height(client):
+    response = client.post(
+        "/api/numbers",
+        json={"area": 34, "rooms": 1, "total_floors": 11, "floor": 14},
+        headers={"Authorization": "Bearer test-ci-token"},
+    )
+    assert response.status_code == 400
+    assert response.get_json()["status"] == "error"

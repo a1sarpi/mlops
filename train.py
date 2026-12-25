@@ -4,17 +4,22 @@ train_linear.py — обучение линейной регрессии на п
 """
 
 import os
+from pathlib import Path
+import hashlib
+import re
+import subprocess
 import tempfile
 
 import mlflow
 import mlflow.sklearn
+from mlflow.exceptions import MlflowException
 from mlflow.tracking import MlflowClient
 import numpy as np
 import pandas as pd
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.linear_model import LinearRegression, Ridge
 from sklearn.metrics import mean_absolute_error, mean_absolute_percentage_error, mean_squared_error, r2_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import KFold, cross_validate, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -45,7 +50,28 @@ PARAMS = {
 EXPERIMENT_NAME = "domclick_price_regression"
 REGISTERED_MODEL_NAME = "LinReg"
 CHAMPION_TAG = "champion"
-MLFLOW_TRACKING_URI = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+MLFLOW_TRACKING_URI = os.getenv(
+    "MLFLOW_TRACKING_URI", (Path(__file__).resolve().parent / "mlruns").as_uri()
+)
+
+
+def get_git_commit() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def get_dvc_hash(path: str = "data.dvc") -> str:
+    try:
+        with open(path, encoding="utf-8") as file:
+            content = file.read()
+    except OSError:
+        return "unknown"
+    match = re.search(r"^\s*- md5:\s*(\S+)", content, re.MULTILINE)
+    return match.group(1) if match else "unknown"
 
 
 # ----------------------------- Загрузка данных -----------------------------
@@ -57,25 +83,19 @@ def load_data(path: str) -> pd.DataFrame:
     print(f"Загружено строк: {len(df)}")
     print(f"Колонки: {list(df.columns)}")
 
-    raw_feature_cols = {"rooms", "area", "floor", "total_floors", TARGET_COL}
-    model_feature_cols = set(FEATURE_COLS + [TARGET_COL])
-
-    if model_feature_cols.issubset(df.columns):
-        pass
-    elif raw_feature_cols.issubset(df.columns):
-        for col in raw_feature_cols:
+    if not set(FEATURE_COLS + [TARGET_COL]).issubset(df.columns):
+        required = {"rooms", "area", "floor", "total_floors", TARGET_COL}
+        missing = required - set(df.columns)
+        if missing:
+            raise ValueError(f"В CSV отсутствуют колонки: {missing}")
+        for col in required:
             df[col] = pd.to_numeric(df[col], errors="coerce")
-
         df["total_meters"] = df["area"]
         df["floors_count"] = df["total_floors"]
-        df["rooms_1"] = (df["rooms"] == 1).astype(int)
-        df["rooms_2"] = (df["rooms"] == 2).astype(int)
-        df["rooms_3"] = (df["rooms"] == 3).astype(int)
-        df["first_floor"] = (df["floor"] == 1)
-        df["last_floor"] = (df["floor"] == df["total_floors"])
-    else:
-        missing = raw_feature_cols - set(df.columns)
-        raise ValueError(f"В CSV отсутствуют колонки: {missing}")
+        for rooms in (1, 2, 3):
+            df[f"rooms_{rooms}"] = (df["rooms"] == rooms).astype(int)
+        df["first_floor"] = df["floor"] == 1
+        df["last_floor"] = df["floor"] == df["total_floors"]
 
     df = df[FEATURE_COLS + [TARGET_COL]].copy()
     before = len(df)
@@ -134,6 +154,9 @@ def evaluate(y_true, y_pred) -> dict:
 
 # ----------------------------- Обучение -----------------------------
 def train():
+    if MLFLOW_TRACKING_URI.startswith("file:"):
+        os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
+    print(f"MLflow tracking URI: {MLFLOW_TRACKING_URI}")
     mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
     mlflow.set_experiment(EXPERIMENT_NAME)
 
@@ -148,6 +171,8 @@ def train():
     )
 
     model = build_model(PARAMS)
+    baseline_prediction = np.full(len(y_test), y_train.median())
+    baseline_metrics = evaluate(y_test, baseline_prediction)
 
     with mlflow.start_run(run_name=f"{PARAMS['model']}_alpha={PARAMS['alpha']}") as run:
         mlflow.log_params({
@@ -160,6 +185,22 @@ def train():
             "n_train": len(X_train),
             "n_test": len(X_test),
             "features": ",".join(FEATURE_COLS),
+            "train_py_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "data_sha256": hashlib.sha256(Path(DATA_PATH).read_bytes()).hexdigest(),
+            "git_commit": get_git_commit(),
+            "data_dvc_hash": get_dvc_hash(),
+        })
+
+        cv = KFold(n_splits=5, shuffle=True, random_state=PARAMS["random_state"])
+        cv_results = cross_validate(
+            build_model(PARAMS), X_train, y_train, cv=cv,
+            scoring={"mae": "neg_mean_absolute_error", "rmse": "neg_root_mean_squared_error"},
+        )
+        mlflow.log_metrics({
+            "cv_mae_mean": float(-cv_results["test_mae"].mean()),
+            "cv_mae_std": float(cv_results["test_mae"].std()),
+            "cv_rmse_mean": float(-cv_results["test_rmse"].mean()),
+            "cv_rmse_std": float(cv_results["test_rmse"].std()),
         })
 
         model.fit(X_train, y_train)
@@ -172,9 +213,17 @@ def train():
 
         mlflow.log_metrics({f"train_{k}": v for k, v in train_metrics.items()})
         mlflow.log_metrics({f"test_{k}": v for k, v in test_metrics.items()})
+        mlflow.log_metrics({f"baseline_test_{k}": v for k, v in baseline_metrics.items()})
+        mlflow.log_metric("test_mae_improvement_vs_baseline", baseline_metrics["mae"] - test_metrics["mae"])
+        beats_baseline = test_metrics["mae"] < baseline_metrics["mae"]
+        mlflow.log_param("model_beats_baseline", beats_baseline)
 
         print("\nМетрики на train:", train_metrics)
         print("Метрики на test: ", test_metrics)
+        print("Метрики baseline:", baseline_metrics)
+
+        if not beats_baseline:
+            raise RuntimeError("Обученная модель не превосходит baseline по MAE")
 
         fitted_pipe = model.regressor_ if PARAMS["log_target"] else model
         reg = fitted_pipe.named_steps["regressor"]
@@ -191,20 +240,30 @@ def train():
             registered_model_name=REGISTERED_MODEL_NAME,
         )
 
-        # Назначаем новой версии алиас и тег champion
+        # Продвигаем только если тестовая MAE лучше текущего champion.
         client = MlflowClient()
         version = model_info.registered_model_version
-        client.set_registered_model_alias(
-            name=REGISTERED_MODEL_NAME,
-            alias=CHAMPION_TAG,
-            version=version,
-        )
+        try:
+            previous = client.get_model_version_by_alias(REGISTERED_MODEL_NAME, CHAMPION_TAG)
+            previous_mae = client.get_run(previous.run_id).data.metrics.get("test_mae", float("inf"))
+        except MlflowException:
+            previous, previous_mae = None, float("inf")
+        promoted = test_metrics["mae"] < previous_mae
+        if promoted:
+            client.set_registered_model_alias(
+                name=REGISTERED_MODEL_NAME, alias=CHAMPION_TAG, version=version
+            )
+            if previous is not None:
+                client.set_model_version_tag(
+                    REGISTERED_MODEL_NAME, previous.version, "stage", "candidate"
+                )
         client.set_model_version_tag(
             name=REGISTERED_MODEL_NAME,
             version=version,
             key="stage",
-            value=CHAMPION_TAG,
+            value=CHAMPION_TAG if promoted else "candidate",
         )
+        mlflow.log_param("promoted_to_champion", promoted)
 
         with tempfile.TemporaryDirectory() as tmp:
             pred_path = os.path.join(tmp, "test_predictions.csv")
@@ -217,9 +276,8 @@ def train():
             mlflow.log_artifact(pred_path, artifact_path="predictions")
 
         print(f"\nMLflow run_id: {run.info.run_id}")
-        print(f"""Модель '{REGISTERED_MODEL_NAME}'
-        v{version}
-        зарегистрирована с тегом/алиасом '{CHAMPION_TAG}'.""")
+        print(f"Модель '{REGISTERED_MODEL_NAME}' v{version} зарегистрирована; "
+              f"champion: {'да' if promoted else 'нет'}")
 
 
 if __name__ == "__main__":
